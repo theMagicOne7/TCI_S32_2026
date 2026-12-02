@@ -4,12 +4,45 @@ import { QrScannerModal } from '../components/QrScannerModal';
 import { fetchMaquinas } from '../data';
 import type { LayoutContextType, Incidencia, Maquina } from '../types';
 
+// Comprime y redimensiona la imagen en el navegador para evitar que el celular se quede sin memoria
+function comprimirImagen(archivo: File, maxAncho = 900, calidad = 0.72): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('No se pudo leer la imagen'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Formato de imagen inválido'));
+      img.onload = () => {
+        let ancho = img.width;
+        let alto = img.height;
+        if (ancho > maxAncho) {
+          alto = Math.round((alto * maxAncho) / ancho);
+          ancho = maxAncho;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = ancho;
+        canvas.height = alto;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(reader.result as string);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, ancho, alto);
+        resolve(canvas.toDataURL('image/jpeg', calidad));
+      };
+      img.src = reader.result as string;
+    };
+    reader.readAsDataURL(archivo);
+  });
+}
+
 export function NuevaIncidenciaPage() {
   const { tema, agregarIncidencia, usuarioActual } = useOutletContext<LayoutContextType>();
 
   const [maquinaCodigo, setMaquinaCodigo] = useState('');
   const [descripcion, setDescripcion] = useState('');
   const [fotos, setFotos] = useState<string[]>([]);
+  const [procesandoFotos, setProcesandoFotos] = useState(false);
   const [maquinas, setMaquinas] = useState<Maquina[]>([]);
   const [cargandoMaquinas, setCargandoMaquinas] = useState(true);
   const [errorMaquinas, setErrorMaquinas] = useState('');
@@ -39,22 +72,24 @@ export function NuevaIncidenciaPage() {
     };
   }, []);
 
-  const handleAdjuntarFotos = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAdjuntarFotos = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const archivos = Array.from(e.target.files || []).slice(0, 3);
-    archivos.forEach((archivo) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string') {
-          setFotos((prev) => [...prev.slice(0, 2), reader.result as string]);
-        }
-      };
-      reader.readAsDataURL(archivo);
-    });
+    if (!archivos.length) return;
+    setProcesandoFotos(true);
+    try {
+      const comprimidas = await Promise.all(archivos.map((f) => comprimirImagen(f)));
+      setFotos((prev) => [...prev, ...comprimidas].slice(0, 3));
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'No se pudo procesar la foto.');
+    } finally {
+      setProcesandoFotos(false);
+      e.target.value = '';
+    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!maquinaCodigo || !descripcion) return;
+    if (!maquinaCodigo || !descripcion || procesandoFotos) return;
 
     const maqSeleccionada = maquinas.find((m) => m.codigo === maquinaCodigo);
     const etiquetaMaquina = maqSeleccionada
@@ -92,9 +127,10 @@ export function NuevaIncidenciaPage() {
         maxWidth: '600px',
         margin: '0 auto',
         background: tema.fondoTarjeta,
-        padding: '24px',
+        padding: 'clamp(14px, 3vw, 24px)',
         borderRadius: '12px',
         border: `1px solid ${tema.borde}`,
+        boxSizing: 'border-box',
       }}
     >
       <h2 style={{ color: tema.textoPrincipal, marginTop: 0 }}>
@@ -193,6 +229,7 @@ export function NuevaIncidenciaPage() {
               background: tema.fondoInput,
               color: tema.textoPrincipal,
               resize: 'vertical',
+              boxSizing: 'border-box',
             }}
             required
           />
@@ -214,8 +251,14 @@ export function NuevaIncidenciaPage() {
             accept="image/*"
             multiple
             onChange={handleAdjuntarFotos}
-            style={{ color: tema.textoPrincipal, fontSize: '0.88rem' }}
+            disabled={procesandoFotos}
+            style={{ color: tema.textoPrincipal, fontSize: '0.88rem', maxWidth: '100%' }}
           />
+          {procesandoFotos && (
+            <p style={{ color: tema.acento, fontSize: '0.85rem', margin: '6px 0 0' }}>
+              Optimizando imagen...
+            </p>
+          )}
           {fotos.length > 0 && (
             <div style={{ display: 'flex', gap: '10px', marginTop: '10px', flexWrap: 'wrap' }}>
               {fotos.map((src, idx) => (
@@ -258,6 +301,7 @@ export function NuevaIncidenciaPage() {
 
         <button
           type="submit"
+          disabled={procesandoFotos}
           style={{
             background: '#dc2626',
             color: 'white',
@@ -277,7 +321,7 @@ export function NuevaIncidenciaPage() {
         <QrScannerModal
           titulo="Escanear QR de la Máquina"
           tema={tema}
-          onScanSuccess={(codigoLeido) => {
+          onScanSuccess={(codigoLeido: string) => {
             setMostrarScannerMaquina(false);
             const encontrada = maquinas.find(
               (m) => m.codigo.trim().toUpperCase() === codigoLeido

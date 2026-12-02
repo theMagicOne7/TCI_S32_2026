@@ -1131,8 +1131,7 @@ def crear_incidencia(
     _registrar_evento_incidencia(nueva, f"Falla reportada por {nueva.operario}")
     session.add(nueva)
 
-    # Pasar la máquina asociada a EN_REPARACION con búsqueda puntual en SQL
-    maq = buscar_maquina_por_referencia(session, datos.maquina)
+    # Pasar la máquina asociada a EN_REPARACION
     if maq:
         maq.estado = EstadoMaquina.EN_REPARACION
         session.add(maq)

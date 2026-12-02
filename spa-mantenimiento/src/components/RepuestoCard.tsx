@@ -10,10 +10,10 @@ interface RepuestoCardProps {
   esModoOscuro: boolean;
   cantidadAConsumir: number;
   mensajeConsumo: string | null;
-    maquinaVinculada?: string; //NUEVO
-  motivoUso?: string; //NUEVO
-  onMaquinaChange?: (val: string) => void; // NUEVO
-  onMotivoChange?: (val: string) => void;  // NUEVO
+  maquinaVinculada?: string;
+  motivoUso?: string;
+  onMaquinaChange?: (val: string) => void;
+  onMotivoChange?: (val: string) => void;
   onIncrementar: () => void;
   onDecrementar: () => void;
   onCambioCantidad: (cant: number) => void;
@@ -48,8 +48,8 @@ export function RepuestoCard({
     : { texto: 'Sin Stock', bg: '#fee2e2', color: '#b91c1c' };
 
   const btnStepStyle: React.CSSProperties = {
-    width: '32px',
-    height: '32px',
+    width: '34px',
+    height: '34px',
     background: tema.fondoInput,
     color: tema.textoPrincipal,
     border: `1px solid ${tema.borde}`,
@@ -64,11 +64,12 @@ export function RepuestoCard({
       background: tema.fondoTarjeta,
       border: `1px solid ${tema.borde}`,
       borderRadius: '12px',
-      padding: '20px',
-      boxShadow: '0 4px 16px rgba(0, 0, 0, 0.04)'
+      padding: 'clamp(14px, 3vw, 20px)',
+      boxShadow: '0 4px 16px rgba(0, 0, 0, 0.04)',
+      boxSizing: 'border-box'
     }}>
       {/* 1. Cabecera e Identificador */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '14px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px', flexWrap: 'wrap', marginBottom: '14px' }}>
         <div>
           <span style={{ fontSize: '0.72rem', fontWeight: 700, color: tema.textoSecundario, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
             Código de Pieza
@@ -83,7 +84,8 @@ export function RepuestoCard({
           fontSize: '0.75rem',
           fontWeight: 800,
           padding: '4px 10px',
-          borderRadius: '20px'
+          borderRadius: '20px',
+          whiteSpace: 'nowrap'
         }}>
           {estadoBadge.texto}
         </span>
@@ -123,19 +125,19 @@ export function RepuestoCard({
       {esStockCritico && (
         <div style={{
           marginTop: '16px',
-          padding: '16px',
+          padding: 'clamp(12px, 3vw, 16px)',
           background: '#fef2f2',
           border: '2px solid #ef4444',
           borderRadius: '10px',
           textAlign: 'center'
         }}>
-          <p style={{ color: '#dc2626', fontWeight: 900, fontSize: '1.15rem', margin: '0 0 6px 0', letterSpacing: '0.5px' }}>
+          <p style={{ color: '#dc2626', fontWeight: 900, fontSize: 'clamp(1rem, 3.5vw, 1.15rem)', margin: '0 0 6px 0', letterSpacing: '0.5px' }}>
             ⚠️ ¡ALERTA: STOCK CRÍTICO!
           </p>
-          <p style={{ color: '#b91c1c', fontSize: '1.05rem', fontWeight: 800, margin: '0 0 4px 0' }}>
+          <p style={{ color: '#b91c1c', fontSize: '1rem', fontWeight: 800, margin: '0 0 4px 0' }}>
             STOCK ACTUAL: {stock} UNIDADES
           </p>
-          <p style={{ color: '#7f1d1d', fontSize: '0.85rem', fontWeight: 700, margin: 0, textTransform: 'uppercase' }}>
+          <p style={{ color: '#7f1d1d', fontSize: '0.82rem', fontWeight: 700, margin: 0, textTransform: 'uppercase' }}>
             SOLICITAR REPONER CANTIDAD INMEDIATAMENTE A COMPRAS
           </p>
         </div>
@@ -164,7 +166,7 @@ export function RepuestoCard({
                 onChange={(e) => onMaquinaChange && onMaquinaChange(e.target.value)}
                 placeholder="Código de la máquina..."
                 style={{
-                  width: '100%', padding: '8px 10px', borderRadius: '6px', border: `1px solid ${tema.borde}`,
+                  width: '100%', padding: '9px 10px', borderRadius: '6px', border: `1px solid ${tema.borde}`,
                   background: tema.fondoInput, color: tema.textoPrincipal, outline: 'none', boxSizing: 'border-box'
                 }}
               />
@@ -179,7 +181,7 @@ export function RepuestoCard({
                 onChange={(e) => onMotivoChange && onMotivoChange(e.target.value)}
                 placeholder="Ej: Mantenimiento preventivo, rotura..."
                 style={{
-                  width: '100%', padding: '8px 10px', borderRadius: '6px', border: `1px solid ${tema.borde}`,
+                  width: '100%', padding: '9px 10px', borderRadius: '6px', border: `1px solid ${tema.borde}`,
                   background: tema.fondoInput, color: tema.textoPrincipal, outline: 'none', boxSizing: 'border-box'
                 }}
               />
@@ -187,7 +189,7 @@ export function RepuestoCard({
           </div>
           {/* 👆 FIN NUEVO 👆 */}
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
             <label htmlFor="cant-consumo" style={{ fontSize: '0.85rem', fontWeight: 600, color: tema.textoPrincipal }}>
               Cantidad a utilizar:
             </label>
@@ -225,11 +227,12 @@ export function RepuestoCard({
           )}
 
           <button
+            type="button"
             onClick={onConfirmarConsumo}
             disabled={saldoInsuficiente}
             style={{
               width: '100%',
-              padding: '12px',
+              padding: '12px 14px',
               background: saldoInsuficiente
                 ? (esModoOscuro ? '#1e293b' : '#cbd5e1')
                 : tema.botonPrimario,
@@ -239,13 +242,17 @@ export function RepuestoCard({
               border: 'none',
               borderRadius: '8px',
               fontWeight: 700,
-              fontSize: '0.95rem',
+              fontSize: 'clamp(0.88rem, 3.4vw, 0.98rem)',
+              lineHeight: 1.3,
+              textAlign: 'center',
               cursor: saldoInsuficiente ? 'not-allowed' : 'pointer',
               transition: 'background 0.2s, opacity 0.2s',
-              boxShadow: saldoInsuficiente ? 'none' : '0 4px 10px rgba(13, 148, 136, 0.2)'
+              boxShadow: saldoInsuficiente ? 'none' : '0 4px 10px rgba(13, 148, 136, 0.2)',
+              boxSizing: 'border-box'
             }}
           >
-            Registrar Uso de Repuesto (-{cantidadAConsumir} u.)
+            Registrar Uso de Repuesto{' '}
+            <span style={{ whiteSpace: 'nowrap' }}>(-{cantidadAConsumir} u.)</span>
           </button>
         </div>
       ) : (

@@ -27,6 +27,7 @@ function IncidenciaCard({
   const [usarReserva, setUsarReserva] = useState(false);
   const [procesandoPieza, setProcesandoPieza] = useState(false);
   const [errorStock, setErrorStock] = useState<string | null>(null);
+  const [fotoAmpliada, setFotoAmpliada] = useState<string | null>(null);
 
   // Parsear fotos y eventos persistidos en PostgreSQL (TM-07)
   const fotosTicket: string[] = (() => {
@@ -190,7 +191,15 @@ function IncidenciaCard({
         background: tema.fondoInput,
       }}
     >
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '10px', flexWrap: 'wrap', gap: '10px' }}>
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          marginBottom: '10px',
+          flexWrap: 'wrap',
+          gap: '10px',
+        }}
+      >
         <strong style={{ color: tema.acento, fontSize: '1.1rem' }}>
           {inc.maquina} {inc.maquinaCodigo ? `[ID: ${inc.maquinaCodigo}]` : ''}
         </strong>
@@ -214,7 +223,20 @@ function IncidenciaCard({
       {fotosTicket.length > 0 && (
         <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginBottom: '12px' }}>
           {fotosTicket.map((src, i) => (
-            <a key={i} href={src} target="_blank" rel="noreferrer">
+            <button
+              key={i}
+              type="button"
+              onClick={() => setFotoAmpliada(src)}
+              style={{
+                padding: 0,
+                border: `1px solid ${tema.borde}`,
+                borderRadius: '8px',
+                overflow: 'hidden',
+                cursor: 'pointer',
+                background: 'transparent',
+              }}
+              title="Tocar para ampliar foto"
+            >
               <img
                 src={src}
                 alt={`Evidencia falla ${inc.id} #${i + 1}`}
@@ -222,12 +244,59 @@ function IncidenciaCard({
                   width: '90px',
                   height: '90px',
                   objectFit: 'cover',
-                  borderRadius: '8px',
-                  border: `1px solid ${tema.borde}`,
+                  display: 'block',
                 }}
               />
-            </a>
+            </button>
           ))}
+        </div>
+      )}
+
+      {/* Modal táctil para ver la foto sin abrir pestañas externas */}
+      {fotoAmpliada && (
+        <div
+          onClick={() => setFotoAmpliada(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0, 0, 0, 0.82)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+            zIndex: 9999,
+          }}
+        >
+          <img
+            src={fotoAmpliada}
+            alt="Evidencia ampliada"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              maxWidth: '95vw',
+              maxHeight: '78vh',
+              borderRadius: '10px',
+              objectFit: 'contain',
+              background: '#000',
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => setFotoAmpliada(null)}
+            style={{
+              marginTop: '14px',
+              padding: '10px 22px',
+              borderRadius: '8px',
+              border: 'none',
+              background: '#ffffff',
+              color: '#111827',
+              fontWeight: 700,
+              fontSize: '0.95rem',
+              cursor: 'pointer',
+            }}
+          >
+            ✕ Cerrar foto
+          </button>
         </div>
       )}
 
@@ -265,7 +334,14 @@ function IncidenciaCard({
           <strong style={{ fontSize: '0.85rem', color: tema.textoPrincipal }}>
             Repuestos aplicados en esta reparación:
           </strong>
-          <ul style={{ margin: '6px 0 0 0', paddingLeft: '20px', fontSize: '0.85rem', color: tema.textoSecundario }}>
+          <ul
+            style={{
+              margin: '6px 0 0 0',
+              paddingLeft: '20px',
+              fontSize: '0.85rem',
+              color: tema.textoSecundario,
+            }}
+          >
             {inc.repuestosUtilizados.map((rep, idx) => (
               <li key={idx}>
                 <b>{rep.cantidad}x</b> {rep.codigo}
@@ -406,7 +482,14 @@ function IncidenciaCard({
               </label>
 
               {errorStock && (
-                <div style={{ color: '#dc2626', fontSize: '0.85rem', marginBottom: '16px', fontWeight: 'bold' }}>
+                <div
+                  style={{
+                    color: '#dc2626',
+                    fontSize: '0.85rem',
+                    marginBottom: '16px',
+                    fontWeight: 'bold',
+                  }}
+                >
                   ⚠️ {errorStock}
                 </div>
               )}
@@ -445,7 +528,14 @@ function IncidenciaCard({
           }}
         >
           <strong>✅ Reparación Finalizada</strong>
-          <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '6px', flexWrap: 'wrap' }}>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              marginTop: '6px',
+              flexWrap: 'wrap',
+            }}
+          >
             <span>
               Cierre: {inc.fechaResolucion} - {inc.horaResolucion}
             </span>
@@ -482,9 +572,10 @@ export function AuditoriaIncidenciasPage() {
     <section
       style={{
         background: tema.fondoTarjeta,
-        padding: '24px',
+        padding: 'clamp(14px, 3vw, 24px)',
         borderRadius: '12px',
         border: `1px solid ${tema.borde}`,
+        boxSizing: 'border-box',
       }}
     >
       <h2 style={{ color: tema.textoPrincipal, marginTop: 0 }}>📋 Consola de Mantenimiento</h2>

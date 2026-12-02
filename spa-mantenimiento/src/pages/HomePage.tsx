@@ -56,21 +56,23 @@ export function HomePage() {
   };
 
   const cardStyle = {
-    flex: '1 1 280px',
+    flex: '1 1 260px',
+    minWidth: 0,
     background: esModoOscuro ? '#061b24' : '#f8fafc',
     border: `1px solid ${tema.borde}`,
     borderRadius: '12px',
-    padding: '20px',
+    padding: 'clamp(14px, 3vw, 20px)',
     cursor: 'pointer',
     textAlign: 'left' as const,
     display: 'flex',
     flexDirection: 'column' as const,
     gap: '10px',
+    boxSizing: 'border-box' as const,
     transition: 'transform 0.15s ease, box-shadow 0.15s ease',
   };
 
   return (
-    <section style={{ padding: '8px 0' }}>
+    <section style={{ padding: '4px 0', width: '100%', boxSizing: 'border-box' }}>
       {/* ── 1. PANEL DE ALERTAS CRÍTICAS DE PLANTA (GMP / RN-02 / RN-10) ── */}
       {(repuestosSinStock.length > 0 || repuestosCriticos.length > 0) && (
         <div
@@ -79,26 +81,68 @@ export function HomePage() {
             background: esModoOscuro ? '#2a1215' : '#fef2f2',
             border: '2px solid #ef4444',
             borderRadius: '12px',
-            padding: '16px 20px',
-            marginBottom: '24px',
+            padding: 'clamp(12px, 3vw, 18px)',
+            marginBottom: '20px',
             boxShadow: '0 4px 12px rgba(239, 68, 68, 0.1)',
             cursor: 'pointer',
+            boxSizing: 'border-box',
           }}
         >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-            <h3 style={{ color: '#dc2626', margin: '0 0 8px 0', fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              ⚠️ Alertas Activas de Pañol y Stock (Mínimo: {STOCK_MINIMO_GLOBAL} u.)
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'flex-start',
+              flexWrap: 'wrap',
+              gap: '8px',
+              marginBottom: '10px',
+            }}
+          >
+            <h3
+              style={{
+                color: '#dc2626',
+                margin: 0,
+                fontSize: 'clamp(0.95rem, 2.8vw, 1.05rem)',
+                lineHeight: 1.35,
+                flex: '1 1 210px',
+              }}
+            >
+              ⚠️ Alertas Activas de Pañol y Stock{' '}
+              <span style={{ whiteSpace: 'nowrap' }}>(Mínimo: {STOCK_MINIMO_GLOBAL} u.)</span>
             </h3>
-            <span style={{ color: '#dc2626', fontSize: '0.8rem', fontWeight: 700 }}>
+            <span
+              style={{
+                color: '#dc2626',
+                fontSize: '0.8rem',
+                fontWeight: 700,
+                whiteSpace: 'nowrap',
+                background: esModoOscuro ? '#3f161b' : '#fee2e2',
+                padding: '4px 9px',
+                borderRadius: '6px',
+              }}
+            >
               {mostrarDetalleAlertas ? '▲ Ocultar' : '▼ Ver detalle'}
             </span>
           </div>
-          <ul style={{ margin: 0, paddingLeft: '20px', color: esModoOscuro ? '#fca5a5' : '#7f1d1d', fontSize: '0.9rem' }}>
+
+          <ul
+            style={{
+              margin: 0,
+              paddingLeft: '18px',
+              color: esModoOscuro ? '#fca5a5' : '#7f1d1d',
+              fontSize: '0.88rem',
+              lineHeight: 1.45,
+            }}
+          >
             {repuestosSinStock.length > 0 && (
-              <li>Hay <strong>{repuestosSinStock.length} repuesto(s) sin stock disponible</strong> que bloquean operaciones.</li>
+              <li>
+                Hay <strong>{repuestosSinStock.length} repuesto(s) sin stock disponible</strong> que bloquean operaciones.
+              </li>
             )}
             {repuestosCriticos.length > 0 && (
-              <li>Hay <strong>{repuestosCriticos.length} repuesto(s) en stock crítico (≤ {STOCK_MINIMO_GLOBAL} u.)</strong> requiriendo solicitud a compras.</li>
+              <li>
+                Hay <strong>{repuestosCriticos.length} repuesto(s) en stock crítico (≤ {STOCK_MINIMO_GLOBAL} u.)</strong> requiriendo solicitud a compras.
+              </li>
             )}
           </ul>
 
@@ -144,7 +188,7 @@ export function HomePage() {
                       )}
                     </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                       <span
                         style={{
                           fontWeight: 700,
@@ -210,11 +254,18 @@ export function HomePage() {
       )}
 
       {/* ── 2. CABECERA DE LA CONSOLA ── */}
-      <div style={{ marginBottom: '24px' }}>
-        <h2 style={{ color: tema.textoPrincipal, fontSize: '1.3rem', margin: '0 0 6px 0', fontWeight: 700 }}>
+      <div style={{ marginBottom: '20px' }}>
+        <h2
+          style={{
+            color: tema.textoPrincipal,
+            fontSize: 'clamp(1.15rem, 3.2vw, 1.35rem)',
+            margin: '0 0 6px 0',
+            fontWeight: 700,
+          }}
+        >
           Consola de Mantenimiento de Turno
         </h2>
-        <p style={{ color: tema.textoSecundario, fontSize: '0.88rem', margin: 0 }}>
+        <p style={{ color: tema.textoSecundario, fontSize: '0.88rem', margin: 0, lineHeight: 1.45 }}>
           Terminal operativo para registro de piezas mecánicas y trazabilidad conforme a normas sanitarias GMP.
           {usuarioActual && (
             <span>
@@ -227,7 +278,7 @@ export function HomePage() {
       </div>
 
       {/* Grilla condicionada por rol */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px' }}>
         {/* OP1: OPERARIO -> Reportar Falla */}
         {(rolUsuario.includes('operario') || !rolUsuario) && !esSoloConsulta && (
           <div onClick={() => navigate('/nueva-incidencia')} style={cardStyle}>

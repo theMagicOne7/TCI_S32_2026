@@ -248,12 +248,21 @@ interface IncidenciaBackend {
   operario: string;
   estado: 'pendiente' | 'en_progreso' | 'resuelta' | 'sin_solucion';
   repuestos_utilizados_json?: string;
+  fotos_json?: string;
+  eventos_json?: string;
   fecha_resolucion?: string | null;
   hora_resolucion?: string | null;
   tiempo_total_str?: string | null;
 }
 
-function mapearIncidenciaDesdeAPI(item: IncidenciaBackend): Incidencia {
+export type IncidenciaConAdjuntos = Incidencia & {
+  maquinaCodigo?: string;
+  fotos?: string[];
+  fotos_json?: string;
+  eventos_json?: string;
+};
+
+function mapearIncidenciaDesdeAPI(item: IncidenciaBackend): IncidenciaConAdjuntos {
   let repuestosUtilizados: { codigo: string; cantidad: number }[] = [];
   if (item.repuestos_utilizados_json) {
     try {
@@ -262,6 +271,16 @@ function mapearIncidenciaDesdeAPI(item: IncidenciaBackend): Incidencia {
       repuestosUtilizados = [];
     }
   }
+
+  let fotos: string[] = [];
+  if (item.fotos_json) {
+    try {
+      fotos = JSON.parse(item.fotos_json);
+    } catch {
+      fotos = [];
+    }
+  }
+
   return {
     id: item.id,
     timestampCreacion: item.timestamp_creacion,
@@ -272,23 +291,26 @@ function mapearIncidenciaDesdeAPI(item: IncidenciaBackend): Incidencia {
     operario: item.operario,
     estado: item.estado === 'sin_solucion' ? 'resuelta' : item.estado,
     repuestosUtilizados,
+    fotos,
+    fotos_json: item.fotos_json,
+    eventos_json: item.eventos_json,
     fechaResolucion: item.fecha_resolucion ?? undefined,
     horaResolucion: item.hora_resolucion ?? undefined,
     tiempoTotalStr: item.tiempo_total_str ?? undefined,
   };
 }
 
-export async function fetchIncidencias(): Promise<Incidencia[]> {
+export async function fetchIncidencias(): Promise<IncidenciaConAdjuntos[]> {
   const res = await fetch(`${API_BASE_URL}/incidencias`, {
     headers: getAuthHeaders(),
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(8000),
   });
   if (!res.ok) throw new Error('Error al obtener las incidencias desde PostgreSQL');
   const lista: IncidenciaBackend[] = await res.json();
   return lista.map(mapearIncidenciaDesdeAPI);
 }
 
-export async function crearIncidenciaAPI(nueva: Incidencia): Promise<Incidencia> {
+export async function crearIncidenciaAPI(nueva: IncidenciaConAdjuntos): Promise<IncidenciaConAdjuntos> {
   const res = await fetch(`${API_BASE_URL}/incidencias`, {
     method: 'POST',
     headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -299,14 +321,18 @@ export async function crearIncidenciaAPI(nueva: Incidencia): Promise<Incidencia>
       maquina: nueva.maquina,
       descripcion: nueva.descripcion,
       operario: nueva.operario,
+      fotos_json: JSON.stringify(nueva.fotos || []),
     }),
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(15000),
   });
-  if (!res.ok) throw new Error('Error al guardar la incidencia en PostgreSQL');
+  if (!res.ok) {
+    const errData = await res.json().catch(() => null);
+    throw new Error(errData?.detail || 'Error al guardar la incidencia en PostgreSQL');
+  }
   return mapearIncidenciaDesdeAPI(await res.json());
 }
 
-export async function actualizarIncidenciaAPI(inc: Incidencia): Promise<Incidencia> {
+export async function actualizarIncidenciaAPI(inc: IncidenciaConAdjuntos): Promise<IncidenciaConAdjuntos> {
   const res = await fetch(`${API_BASE_URL}/incidencias/${inc.id}`, {
     method: 'PATCH',
     headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -317,7 +343,7 @@ export async function actualizarIncidenciaAPI(inc: Incidencia): Promise<Incidenc
       hora_resolucion: inc.horaResolucion ?? null,
       tiempo_total_str: inc.tiempoTotalStr ?? null,
     }),
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(8000),
   });
   if (!res.ok) throw new Error('Error al actualizar la incidencia en PostgreSQL');
   return mapearIncidenciaDesdeAPI(await res.json());
