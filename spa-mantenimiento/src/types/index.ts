@@ -15,14 +15,14 @@ export type AreaPlanta =
   | 'produccion'
   | 'mantenimiento'
   | 'deposito'
-  | 'direccion'; // Para el gerente general
+  | 'direccion';
 
 export interface UsuarioPlanta {
     id: string;
     nombre: string;
     legajo: string;
     rol: RolPlanta;
-    area: AreaPlanta; // 👇 Agregamos el área al usuario
+    area: AreaPlanta;
 }
 
 export interface Repuesto {
@@ -30,6 +30,8 @@ export interface Repuesto {
     nombre: string;
     ubicacion: string;
     stock_disponible: number;
+    codigo_fabricante?: string | null;
+    proveedor_habitual?: string | null;
 }
 
 export interface Maquina {
@@ -37,22 +39,24 @@ export interface Maquina {
     nombre: string;
     descripcion?: string | null;
     sector?: string;
+    tipo?: string | null;
+    marca_modelo?: string | null;
+    numero_serie?: string | null;
+    criticidad?: 'Alta' | 'Media' | 'Baja' | string | null;
     estado: 'activa' | 'en_reparacion' | 'fuera_de_servicio';
 }
 
 // RN-06: Estructura inmutable del movimiento de stock
 export interface MovimientoStock {
     id: number;
-    fecha: string; //NUEVO
+    fecha: string;
     hora: string;
     codigo: string;
     cantidad: number;
     operario: string;
-    turno: 'Mañana' | 'Tarde' | 'Noche'; //NUEVO
-
-    // Opcionales (con "?") para cuando agreguemos la funcionalidad de Incidencias:
-    maquinaVinculada?: string; //NUEVO
-    motivoUso?: string; //NUEVO
+    turno: 'Mañana' | 'Tarde' | 'Noche';
+    maquinaVinculada?: string;
+    motivoUso?: string;
 }
 
 export interface TemaPaleta {
@@ -67,23 +71,25 @@ export interface TemaPaleta {
     botonTexto: string;
 }
 
-
 export interface RegistroAuditoria {
     id: string;
-    fecha: string;         // Nuevo: ej. "2026-10-10"
+    fecha: string;
     hora: string;
     codigoRepuesto: string;
     cantidad: number;
     operario: string;
-    maquinaVinculada?: string; // Nuevo: ej. "CAL-01"
-    motivoUso?: string;        // Nuevo: descripción
-    turno: Turno;              // Nuevo
+    maquinaVinculada?: string;
+    motivoUso?: string;
+    turno: Turno;
 }
 
 export interface ItemOrden {
     codigoRepuesto: string;
     cantidadPedida: number;
-    cantidadYaRecibida: number; // Para saber si ya llegó una parte antes
+    cantidadYaRecibida: number;
+    proveedor?: string;
+    codigoFabricante?: string;
+    nombreRepuesto?: string;
 }
 
 export interface OrdenCompra {
@@ -108,10 +114,10 @@ export interface LayoutContextType {
     agregarMovimiento: (nuevo: MovimientoStock) => void;
     usuarioActual: UsuarioPlanta;
     ordenesCompra: OrdenCompra[];
-    agregarOrdenCompra: (nueva: OrdenCompra) => void; //NUEVO
-    actualizarOrdenCompra: (ocModificada: OrdenCompra) => void; //NUEVO
+    agregarOrdenCompra: (nueva: OrdenCompra) => void;
+    actualizarOrdenCompra: (ocModificada: OrdenCompra) => void;
     repuestos: Repuesto[];
-    actualizarRepuesto: (repueustoModificado: Repuesto) => void;
+    actualizarRepuesto: (repuestoModificado: Repuesto) => void;
     guardarRepuesto: (repuesto: Repuesto, codigoOriginal?: string) => Promise<Repuesto>;
     incidencias: Incidencia[];
     agregarIncidencia: (inc: Incidencia) => void;
@@ -127,17 +133,15 @@ export interface RepuestoUtilizado {
 
 export interface Incidencia {
     id: number;
-    timestampCreacion: number; // Clave para calcular el tiempo exacto (matemática de fechas)
+    timestampCreacion: number;
     fecha: string;
     hora: string;
     maquina: string;
     descripcion: string;
     operario: string;
     estado: EstadoIncidencia;
-    
-    // 👇 NUEVOS CAMPOS PARA RESOLUCIÓN 👇
     repuestosUtilizados: RepuestoUtilizado[];
     fechaResolucion?: string;
     horaResolucion?: string;
-    tiempoTotalStr?: string; // Ej: "1d 4h 30m"
+    tiempoTotalStr?: string;
 }

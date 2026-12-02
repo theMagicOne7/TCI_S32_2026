@@ -2,25 +2,28 @@
 
 import { useState, useEffect } from 'react';
 import { Outlet } from 'react-router-dom';
-import { 
-  type TemaPaleta, 
-  type MovimientoStock, 
-  type UsuarioPlanta, 
-  type OrdenCompra, 
-  type LayoutContextType, 
+import {
+  type TemaPaleta,
+  type MovimientoStock,
+  type UsuarioPlanta,
+  type OrdenCompra,
+  type LayoutContextType,
   type Repuesto,
-  type Incidencia 
+  type Incidencia,
 } from '../types/index';
-import { 
+import {
   fetchRepuestos,
-  actualizarRepuestoAPI, 
-  crearRepuestoAPI, 
-  fetchMovimientos, 
+  actualizarRepuestoAPI,
+  crearRepuestoAPI,
+  fetchMovimientos,
   crearMovimientoAPI,
   fetchIncidencias,
   crearIncidenciaAPI,
-  actualizarIncidenciaAPI
- } from '../data';
+  actualizarIncidenciaAPI,
+  fetchOrdenesCompra,
+  crearOrdenCompraAPI,
+  actualizarOrdenCompraAPI,
+} from '../data';
 import { NavBar } from '../components/NavBar';
 
 interface AppLayoutProps {
@@ -31,29 +34,17 @@ interface AppLayoutProps {
   onCerrarSesion: () => void;
 }
 
-const STORAGE_OC_KEY = 'planta_ordenes_compra_v1';
-
-export function AppLayout({ tema, esModoOscuro, onToggleTema, usuarioActual, onCerrarSesion }: AppLayoutProps) {
+export function AppLayout({
+  tema,
+  esModoOscuro,
+  onToggleTema,
+  usuarioActual,
+  onCerrarSesion,
+}: AppLayoutProps) {
   const [movimientos, setMovimientos] = useState<MovimientoStock[]>([]);
   const [repuestos, setRepuestos] = useState<Repuesto[]>([]);
   const [incidencias, setIncidencias] = useState<Incidencia[]>([]);
-
-  const [ordenesCompra, setOrdenesCompra] = useState<OrdenCompra[]>(() => {
-    try {
-      const guardado = localStorage.getItem(STORAGE_OC_KEY);
-      return guardado ? JSON.parse(guardado) : [];
-    } catch {
-      return [];
-    }
-  });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_OC_KEY, JSON.stringify(ordenesCompra));
-    } catch (e) {
-      console.warn('[AppLayout] No se pudo guardar OCs en localStorage:', e);
-    }
-  }, [ordenesCompra]);
+  const [ordenesCompra, setOrdenesCompra] = useState<OrdenCompra[]>([]);
 
   useEffect(() => {
     let activo = true;
@@ -64,7 +55,7 @@ export function AppLayout({ tema, esModoOscuro, onToggleTema, usuarioActual, onC
       .catch((err) => {
         console.warn('[AppLayout] No se pudo cargar el inventario desde la API:', err);
       });
-      fetchMovimientos()
+    fetchMovimientos()
       .then((lista) => {
         if (activo) setMovimientos(lista);
       })
@@ -80,6 +71,14 @@ export function AppLayout({ tema, esModoOscuro, onToggleTema, usuarioActual, onC
         console.warn('[AppLayout] No se pudo cargar las incidencias desde la API:', err);
       });
 
+    fetchOrdenesCompra()
+      .then((lista) => {
+        if (activo) setOrdenesCompra(lista);
+      })
+      .catch((err) => {
+        console.warn('[AppLayout] No se pudo cargar las órdenes de compra desde la API:', err);
+      });
+
     return () => {
       activo = false;
     };
@@ -89,7 +88,7 @@ export function AppLayout({ tema, esModoOscuro, onToggleTema, usuarioActual, onC
     const existe = repuestos.some(
       (r) => r.codigo.trim().toUpperCase() === repuestoModificado.codigo.trim().toUpperCase()
     );
-    setRepuestos((prev) => 
+    setRepuestos((prev) =>
       existe
         ? prev.map((r) =>
             r.codigo.trim().toUpperCase() === repuestoModificado.codigo.trim().toUpperCase()
@@ -116,7 +115,10 @@ export function AppLayout({ tema, esModoOscuro, onToggleTema, usuarioActual, onC
       });
   };
 
-  const guardarRepuesto = async (repuesto: Repuesto, codigoOriginal?: string): Promise<Repuesto> => {
+  const guardarRepuesto = async (
+    repuesto: Repuesto,
+    codigoOriginal?: string
+  ): Promise<Repuesto> => {
     const codigoBase = (codigoOriginal || repuesto.codigo).trim().toUpperCase();
     const existe = repuestos.some((r) => r.codigo.trim().toUpperCase() === codigoBase);
     const guardado = existe
@@ -163,11 +165,33 @@ export function AppLayout({ tema, esModoOscuro, onToggleTema, usuarioActual, onC
   };
 
   const agregarOrdenCompra = (nueva: OrdenCompra) => {
-    setOrdenesCompra((prev) => [...prev, nueva]);
+    setOrdenesCompra((prev) => [nueva, ...prev]);
+
+    crearOrdenCompraAPI(nueva)
+      .then((guardada) => {
+        setOrdenesCompra((prev) =>
+          prev.map((oc) => (oc.id === nueva.id ? guardada : oc))
+        );
+      })
+      .catch((err) => {
+        console.error('[AppLayout] Error al persistir Orden de Compra en PostgreSQL:', err);
+      });
   };
 
   const actualizarOrdenCompra = (ocModificada: OrdenCompra) => {
-    setOrdenesCompra((prev) => prev.map((oc) => (oc.id === ocModificada.id ? ocModificada : oc)));
+    setOrdenesCompra((prev) =>
+      prev.map((oc) => (oc.id === ocModificada.id ? ocModificada : oc))
+    );
+
+    actualizarOrdenCompraAPI(ocModificada)
+      .then((guardada) => {
+        setOrdenesCompra((prev) =>
+          prev.map((oc) => (oc.id === guardada.id ? guardada : oc))
+        );
+      })
+      .catch((err) => {
+        console.error('[AppLayout] Error al actualizar Orden de Compra en PostgreSQL:', err);
+      });
   };
 
   const agregarIncidencia = (nueva: Incidencia) => {
@@ -185,9 +209,16 @@ export function AppLayout({ tema, esModoOscuro, onToggleTema, usuarioActual, onC
   };
 
   const actualizarIncidencia = (incModificada: Incidencia) => {
-    setIncidencias((prev) => prev.map((inc) => (inc.id === incModificada.id ? incModificada : inc)));
+    setIncidencias((prev) =>
+      prev.map((inc) => (inc.id === incModificada.id ? incModificada : inc))
+    );
 
     actualizarIncidenciaAPI(incModificada)
+      .then((guardada) => {
+        setIncidencias((prev) =>
+          prev.map((inc) => (inc.id === guardada.id ? guardada : inc))
+        );
+      })
       .catch((err) => {
         console.error('[AppLayout] Error al actualizar incidencia en PostgreSQL:', err);
       });
@@ -203,7 +234,7 @@ export function AppLayout({ tema, esModoOscuro, onToggleTema, usuarioActual, onC
         display: 'flex',
         justifyContent: 'center',
         background: tema.fondoPagina,
-        transition: 'background-color 0.3s ease'
+        transition: 'background-color 0.3s ease',
       }}
     >
       <main
@@ -220,7 +251,7 @@ export function AppLayout({ tema, esModoOscuro, onToggleTema, usuarioActual, onC
           display: 'flex',
           flexDirection: 'column',
           gap: '20px',
-          transition: 'all 0.3s ease'
+          transition: 'all 0.3s ease',
         }}
       >
         <NavBar
@@ -248,7 +279,7 @@ export function AppLayout({ tema, esModoOscuro, onToggleTema, usuarioActual, onC
               guardarRepuesto,
               incidencias,
               agregarIncidencia,
-              actualizarIncidencia
+              actualizarIncidencia,
             } satisfies LayoutContextType}
           />
         </div>
