@@ -1,8 +1,19 @@
 // CAPA DE ABSTRACCIÓN DE RED PARA LAS PETICIONES HTTP
-import { type AreaPlanta, type Incidencia, type Maquina, type MovimientoStock, type Repuesto, type RolPlanta, type UsuarioPlanta } from './types/index';
+import {
+  type AreaPlanta,
+  type Incidencia,
+  type Maquina,
+  type MovimientoStock,
+  type OrdenCompra,
+  type Repuesto,
+  type RolPlanta,
+  type UsuarioPlanta,
+} from './types/index';
+
 export const API_BASE_URL = import.meta.env.VITE_API_URL || '/api';
 export const TOKEN_STORAGE_KEY = 'token_acceso';
 export const USER_STORAGE_KEY = 'usuario_sesion_planta';
+export const STOCK_MINIMO_GLOBAL = 5;
 
 export interface LoginRespuesta {
   access_token: string;
@@ -119,6 +130,8 @@ export async function crearRepuestoAPI(nuevo: Repuesto): Promise<Repuesto> {
       nombre: nuevo.nombre.trim(),
       stock_disponible: nuevo.stock_disponible,
       ubicacion: nuevo.ubicacion.trim(),
+      codigo_fabricante: nuevo.codigo_fabricante?.trim() || null,
+      proveedor_habitual: nuevo.proveedor_habitual?.trim() || null,
     }),
     signal: AbortSignal.timeout(5000),
   });
@@ -140,6 +153,8 @@ export async function actualizarRepuestoAPI(repuesto: Repuesto): Promise<Repuest
       nombre: repuesto.nombre.trim(),
       ubicacion: repuesto.ubicacion.trim(),
       stock_disponible: repuesto.stock_disponible,
+      codigo_fabricante: repuesto.codigo_fabricante?.trim() || null,
+      proveedor_habitual: repuesto.proveedor_habitual?.trim() || null,
     }),
     signal: AbortSignal.timeout(5000),
   });
@@ -153,8 +168,14 @@ export async function actualizarRepuestoAPI(repuesto: Repuesto): Promise<Repuest
 }
 
 export async function fetchMaquinas(): Promise<Maquina[]> {
-  const res = await fetch(`${API_BASE_URL}/maquinas`, { headers: getAuthHeaders({ 'Content-Type': 'application/json' }), signal: AbortSignal.timeout(5000) });
-  if (!res.ok) { const error = await res.json().catch(() => null); throw new Error(error?.detail || 'Error al cargar las máquinas'); }
+  const res = await fetch(`${API_BASE_URL}/maquinas`, {
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!res.ok) {
+    const error = await res.json().catch(() => null);
+    throw new Error(error?.detail || 'Error al cargar las máquinas');
+  }
   return res.json();
 }
 
@@ -164,10 +185,23 @@ export async function guardarMaquinaAPI(maquina: Maquina, codigoOriginal?: strin
   const res = await fetch(`${API_BASE_URL}/maquinas${ruta}`, {
     method: editando ? 'PATCH' : 'POST',
     headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ codigo: maquina.codigo.trim().toUpperCase(), nombre: maquina.nombre.trim(), descripcion: maquina.descripcion?.trim() || '', sector: maquina.sector?.trim() || '', estado: maquina.estado }),
+    body: JSON.stringify({
+      codigo: maquina.codigo.trim().toUpperCase(),
+      nombre: maquina.nombre.trim(),
+      descripcion: maquina.descripcion?.trim() || '',
+      sector: maquina.sector?.trim() || '',
+      tipo: maquina.tipo?.trim() || null,
+      marca_modelo: maquina.marca_modelo?.trim() || null,
+      numero_serie: maquina.numero_serie?.trim() || null,
+      criticidad: maquina.criticidad || 'Media',
+      estado: maquina.estado,
+    }),
     signal: AbortSignal.timeout(5000),
   });
-  if (!res.ok) { const error = await res.json().catch(() => null); throw new Error(error?.detail || 'Error al guardar la máquina'); }
+  if (!res.ok) {
+    const error = await res.json().catch(() => null);
+    throw new Error(error?.detail || 'Error al guardar la máquina');
+  }
   return res.json();
 }
 
@@ -214,12 +248,21 @@ interface IncidenciaBackend {
   operario: string;
   estado: 'pendiente' | 'en_progreso' | 'resuelta' | 'sin_solucion';
   repuestos_utilizados_json?: string;
+  fotos_json?: string;
+  eventos_json?: string;
   fecha_resolucion?: string | null;
   hora_resolucion?: string | null;
   tiempo_total_str?: string | null;
 }
 
-function mapearIncidenciaDesdeAPI(item: IncidenciaBackend): Incidencia {
+export type IncidenciaConAdjuntos = Incidencia & {
+  maquinaCodigo?: string;
+  fotos?: string[];
+  fotos_json?: string;
+  eventos_json?: string;
+};
+
+function mapearIncidenciaDesdeAPI(item: IncidenciaBackend): IncidenciaConAdjuntos {
   let repuestosUtilizados: { codigo: string; cantidad: number }[] = [];
   if (item.repuestos_utilizados_json) {
     try {
@@ -228,6 +271,16 @@ function mapearIncidenciaDesdeAPI(item: IncidenciaBackend): Incidencia {
       repuestosUtilizados = [];
     }
   }
+
+  let fotos: string[] = [];
+  if (item.fotos_json) {
+    try {
+      fotos = JSON.parse(item.fotos_json);
+    } catch {
+      fotos = [];
+    }
+  }
+
   return {
     id: item.id,
     timestampCreacion: item.timestamp_creacion,
@@ -238,23 +291,26 @@ function mapearIncidenciaDesdeAPI(item: IncidenciaBackend): Incidencia {
     operario: item.operario,
     estado: item.estado === 'sin_solucion' ? 'resuelta' : item.estado,
     repuestosUtilizados,
+    fotos,
+    fotos_json: item.fotos_json,
+    eventos_json: item.eventos_json,
     fechaResolucion: item.fecha_resolucion ?? undefined,
     horaResolucion: item.hora_resolucion ?? undefined,
     tiempoTotalStr: item.tiempo_total_str ?? undefined,
   };
 }
 
-export async function fetchIncidencias(): Promise<Incidencia[]> {
+export async function fetchIncidencias(): Promise<IncidenciaConAdjuntos[]> {
   const res = await fetch(`${API_BASE_URL}/incidencias`, {
     headers: getAuthHeaders(),
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(8000),
   });
   if (!res.ok) throw new Error('Error al obtener las incidencias desde PostgreSQL');
   const lista: IncidenciaBackend[] = await res.json();
   return lista.map(mapearIncidenciaDesdeAPI);
 }
 
-export async function crearIncidenciaAPI(nueva: Incidencia): Promise<Incidencia> {
+export async function crearIncidenciaAPI(nueva: IncidenciaConAdjuntos): Promise<IncidenciaConAdjuntos> {
   const res = await fetch(`${API_BASE_URL}/incidencias`, {
     method: 'POST',
     headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -265,14 +321,18 @@ export async function crearIncidenciaAPI(nueva: Incidencia): Promise<Incidencia>
       maquina: nueva.maquina,
       descripcion: nueva.descripcion,
       operario: nueva.operario,
+      fotos_json: JSON.stringify(nueva.fotos || []),
     }),
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(15000),
   });
-  if (!res.ok) throw new Error('Error al guardar la incidencia en PostgreSQL');
+  if (!res.ok) {
+    const errData = await res.json().catch(() => null);
+    throw new Error(errData?.detail || 'Error al guardar la incidencia en PostgreSQL');
+  }
   return mapearIncidenciaDesdeAPI(await res.json());
 }
 
-export async function actualizarIncidenciaAPI(inc: Incidencia): Promise<Incidencia> {
+export async function actualizarIncidenciaAPI(inc: IncidenciaConAdjuntos): Promise<IncidenciaConAdjuntos> {
   const res = await fetch(`${API_BASE_URL}/incidencias/${inc.id}`, {
     method: 'PATCH',
     headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -283,8 +343,100 @@ export async function actualizarIncidenciaAPI(inc: Incidencia): Promise<Incidenc
       hora_resolucion: inc.horaResolucion ?? null,
       tiempo_total_str: inc.tiempoTotalStr ?? null,
     }),
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(8000),
   });
   if (!res.ok) throw new Error('Error al actualizar la incidencia en PostgreSQL');
   return mapearIncidenciaDesdeAPI(await res.json());
+}
+
+interface OrdenCompraBackend {
+  id: string;
+  numeroOC: string;
+  proveedor: string;
+  fechaEmision: string;
+  horaEmision?: string | null;
+  creadoPor?: string | null;
+  fechaRecepcion?: string | null;
+  horaRecepcion?: string | null;
+  recibidoPor?: string | null;
+  observacion?: string | null;
+  estado: 'pendiente' | 'parcial' | 'completada' | 'anulada';
+  items_json?: string;
+}
+
+function mapearOrdenCompraDesdeAPI(item: OrdenCompraBackend): OrdenCompra {
+  let items = [];
+  if (item.items_json) {
+    try {
+      items = JSON.parse(item.items_json);
+    } catch {
+      items = [];
+    }
+  }
+  return {
+    id: item.id,
+    numeroOC: item.numeroOC,
+    proveedor: item.proveedor,
+    fechaEmision: item.fechaEmision,
+    horaEmision: item.horaEmision ?? undefined,
+    creadoPor: item.creadoPor ?? undefined,
+    fechaRecepcion: item.fechaRecepcion ?? undefined,
+    horaRecepcion: item.horaRecepcion ?? undefined,
+    recibidoPor: item.recibidoPor ?? undefined,
+    observacion: item.observacion ?? undefined,
+    estado: item.estado,
+    items,
+  };
+}
+
+export async function fetchOrdenesCompra(): Promise<OrdenCompra[]> {
+  const res = await fetch(`${API_BASE_URL}/ordenes-compra`, {
+    headers: getAuthHeaders(),
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!res.ok) throw new Error('Error al obtener las órdenes de compra desde PostgreSQL');
+  const lista: OrdenCompraBackend[] = await res.json();
+  return lista.map(mapearOrdenCompraDesdeAPI);
+}
+
+export async function crearOrdenCompraAPI(nueva: OrdenCompra): Promise<OrdenCompra> {
+  const res = await fetch(`${API_BASE_URL}/ordenes-compra`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      id: nueva.id,
+      numeroOC: nueva.numeroOC,
+      proveedor: nueva.proveedor,
+      fechaEmision: nueva.fechaEmision,
+      horaEmision: nueva.horaEmision ?? null,
+      creadoPor: nueva.creadoPor ?? null,
+      fechaRecepcion: nueva.fechaRecepcion ?? null,
+      horaRecepcion: nueva.horaRecepcion ?? null,
+      recibidoPor: nueva.recibidoPor ?? null,
+      observacion: nueva.observacion ?? null,
+      estado: nueva.estado,
+      items_json: JSON.stringify(nueva.items || []),
+    }),
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!res.ok) throw new Error('Error al guardar la orden de compra en PostgreSQL');
+  return mapearOrdenCompraDesdeAPI(await res.json());
+}
+
+export async function actualizarOrdenCompraAPI(oc: OrdenCompra): Promise<OrdenCompra> {
+  const res = await fetch(`${API_BASE_URL}/ordenes-compra/${encodeURIComponent(oc.id)}`, {
+    method: 'PATCH',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      estado: oc.estado,
+      items_json: JSON.stringify(oc.items || []),
+      fechaRecepcion: oc.fechaRecepcion ?? null,
+      horaRecepcion: oc.horaRecepcion ?? null,
+      recibidoPor: oc.recibidoPor ?? null,
+      observacion: oc.observacion ?? null,
+    }),
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!res.ok) throw new Error('Error al actualizar la orden de compra en PostgreSQL');
+  return mapearOrdenCompraDesdeAPI(await res.json());
 }

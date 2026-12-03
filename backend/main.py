@@ -9,6 +9,7 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from typing import List
+import json
 import jwt
 import os
 import hashlib
@@ -24,9 +25,11 @@ from models import (
     Repuesto,
     RepuestoCreate,
     RepuestoUpdate,
+    ReservaRequest,
     Reparacion,
     ConsumoRepuesto,
     ConsumoRequest,
+    ConsumoUnificadoRequest,
     ConsumoResponse,
     ErrorResponse,
     EstadoIncidencia,
@@ -43,10 +46,11 @@ from models import (
     OrdenCompra,
     OrdenCompraCreate,
     OrdenCompraUpdate,
+    RecepcionOCRequest,
 )
 
 # ==========================================
-# 1. CONFIGURACIÓN DE BASE DE DATOS Y SEGURIDAD
+# 1. CONFIGURACIÓN DE BASE DE DATOS Y SEGURIDAD (TM-05)
 # ==========================================
 
 DATABASE_URL = os.getenv(
@@ -56,7 +60,9 @@ DATABASE_URL = os.getenv(
 engine = create_engine(DATABASE_URL)
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-SECRET_KEY = "clave_super_secreta_tci_2026"
+
+# TM-05: Secreto JWT externalizado (no hardcodeado en el código fuente)
+SECRET_KEY = os.getenv("JWT_SECRET_KEY") or secrets.token_urlsafe(32)
 ALGORITHM = "HS256"
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
@@ -83,9 +89,36 @@ def seed_initial_data() -> None:
         # demostrarse desde el primer arranque sin cargar datos manualmente.
         if not session.exec(select(Repuesto.codigo)).first():
             for repuesto in (
-                Repuesto(codigo="FIL-001", nombre="Filtro de aire industrial", stock_disponible=12, ubicacion="Estante A-4"),
-                Repuesto(codigo="MOT-005", nombre="Motor trifásico de cinta transportadora", stock_disponible=3, ubicacion="Depósito B-12"),
-                Repuesto(codigo="PLA-104", nombre="Placa de control PLC principal", stock_disponible=8, ubicacion="Armario eléctrico 1"),
+                Repuesto(
+                    codigo="FIL-001",
+                    nombre="Filtro de aire industrial",
+                    stock_disponible=12,
+                    stock_minimo=5,
+                    stock_reservado=0,
+                    ubicacion="Estante A-4",
+                    codigo_fabricante="MANN-C14200",
+                    proveedor_habitual="Filtros Sur S.A.",
+                ),
+                Repuesto(
+                    codigo="MOT-005",
+                    nombre="Motor trifásico de cinta transportadora",
+                    stock_disponible=3,
+                    stock_minimo=5,
+                    stock_reservado=0,
+                    ubicacion="Depósito B-12",
+                    codigo_fabricante="WEG-W22-1.5HP",
+                    proveedor_habitual="Automatización Industrial S.R.L.",
+                ),
+                Repuesto(
+                    codigo="PLA-104",
+                    nombre="Placa de control PLC principal",
+                    stock_disponible=8,
+                    stock_minimo=5,
+                    stock_reservado=0,
+                    ubicacion="Armario eléctrico 1",
+                    codigo_fabricante="SIEMENS-S7-1200",
+                    proveedor_habitual="Automatización Industrial S.R.L.",
+                ),
             ):
                 session.add(repuesto)
 
@@ -93,14 +126,26 @@ def seed_initial_data() -> None:
 
 
 def preparar_columnas_existentes() -> None:
-    """Actualiza instalaciones ya creadas sin perder los usuarios existentes."""
+    """Actualiza instalaciones ya creadas sin perder los datos existentes."""
     if engine.dialect.name != "postgresql":
         return
     with engine.begin() as conexion:
         conexion.execute(text("ALTER TABLE usuario ADD COLUMN IF NOT EXISTS email VARCHAR"))
         conexion.execute(text("ALTER TABLE usuario ADD COLUMN IF NOT EXISTS area VARCHAR DEFAULT 'produccion'"))
         conexion.execute(text("ALTER TABLE incidencia ALTER COLUMN timestamp_creacion TYPE BIGINT"))
+        conexion.execute(text("ALTER TABLE incidencia ADD COLUMN IF NOT EXISTS maquina_codigo VARCHAR"))
+        conexion.execute(text("ALTER TABLE incidencia ADD COLUMN IF NOT EXISTS fotos_json VARCHAR DEFAULT '[]'"))
+        conexion.execute(text("ALTER TABLE incidencia ADD COLUMN IF NOT EXISTS eventos_json VARCHAR DEFAULT '[]'"))
         conexion.execute(text("ALTER TABLE maquina ADD COLUMN IF NOT EXISTS descripcion VARCHAR"))
+        conexion.execute(text("ALTER TABLE maquina ADD COLUMN IF NOT EXISTS tipo VARCHAR"))
+        conexion.execute(text("ALTER TABLE maquina ADD COLUMN IF NOT EXISTS marca_modelo VARCHAR"))
+        conexion.execute(text("ALTER TABLE maquina ADD COLUMN IF NOT EXISTS numero_serie VARCHAR"))
+        conexion.execute(text("ALTER TABLE maquina ADD COLUMN IF NOT EXISTS criticidad VARCHAR DEFAULT 'Media'"))
+        conexion.execute(text("ALTER TABLE repuesto ADD COLUMN IF NOT EXISTS stock_minimo INTEGER DEFAULT 5"))
+        conexion.execute(text("ALTER TABLE repuesto ADD COLUMN IF NOT EXISTS stock_reservado INTEGER DEFAULT 0"))
+        conexion.execute(text("ALTER TABLE repuesto ADD COLUMN IF NOT EXISTS codigo_fabricante VARCHAR"))
+        conexion.execute(text("ALTER TABLE repuesto ADD COLUMN IF NOT EXISTS proveedor_habitual VARCHAR"))
+        conexion.execute(text("ALTER TABLE movimientostock ADD COLUMN IF NOT EXISTS tipo_movimiento VARCHAR DEFAULT 'retiro'"))
 
 
 @asynccontextmanager
@@ -143,26 +188,30 @@ def enviar_codigo_recuperacion(destinatario: str, codigo: str) -> None:
         raise HTTPException(status_code=503, detail="El correo de recuperación todavía no está configurado.")
 
     mensaje = EmailMessage()
-    mensaje["Subject"] = "CLG Planta - código de recuperación"
+    mensaje["Subject"] = "CLG Planta - código 2FA de desbloqueo y recuperación"
     mensaje["From"] = usuario_smtp
     mensaje["To"] = destinatario
     mensaje.set_content(
-        "Solicitaste recuperar o desbloquear tu acceso a CLG Planta.\n\n"
-        f"Tu código es: {codigo}\n\n"
+        "Solicitaste desbloquear o recuperar tu acceso a CLG Planta.\n\n"
+        f"Tu código 2FA es: {codigo}\n\n"
         "Vence en 15 minutos. Si no solicitaste este código, ignorá este correo."
     )
 
     host = os.getenv("SMTP_HOST", "smtp.gmail.com")
     puerto = int(os.getenv("SMTP_PORT", "465"))
     try:
-        with smtplib.SMTP_SSL(host, puerto, timeout=10) as smtp:
-            smtp.login(usuario_smtp, clave_smtp)
-            smtp.send_message(mensaje)
+        if puerto == 465:
+            with smtplib.SMTP_SSL(host, puerto, timeout=10) as smtp:
+                smtp.login(usuario_smtp, clave_smtp)
+                smtp.send_message(mensaje)
+        else:
+            with smtplib.SMTP(host, puerto, timeout=10) as smtp:
+                smtp.send_message(mensaje)
     except OSError as error:
         raise HTTPException(status_code=502, detail="No se pudo enviar el correo de recuperación.") from error
 
 # ==========================================
-# 4. DEPENDENCIA DE VALIDACIÓN DE SESIÓN (JWT)
+# 4. DEPENDENCIAS DE VALIDACIÓN DE SESIÓN Y RBAC (TM-05)
 # ==========================================
 def obtener_usuario_actual(
     token: str = Depends(oauth2_scheme),
@@ -179,21 +228,56 @@ def obtener_usuario_actual(
 
     user = session.exec(select(Usuario).where(Usuario.username == username)).first()
     if not user or user.bloqueado:
-        raise HTTPException(status_code=401, detail="Usuario no autorizado o bloqueado")
+        raise HTTPException(status_code=401, detail="Usuario no autorizado, suspendido o bloqueado")
     return user
 
 def verificar_supervisor(usuario_actual: Usuario) -> None:
     if usuario_actual.rol != RolUsuario.SUPERVISOR:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Acceso denegado: Se requiere rol de Supervisor para gestionar personal.",
+            detail="Acceso denegado: Se requiere rol de Supervisor para esta acción.",
         )
 
-def buscar_maquina_por_referencia(session: Session, referencia: str) -> Maquina | None:
-    """Busca una única máquina en SQL por código o nombre sin traer toda la tabla."""
-    texto = referencia.strip()
+
+def verificar_escritura_operativa(usuario_actual: Usuario) -> None:
+    """TM-05: Gerencia/Dirección (no Supervisor) tiene perfil de solo consulta."""
+    area_val = usuario_actual.area.value if hasattr(usuario_actual.area, "value") else (usuario_actual.area or "")
+    if area_val == "direccion" and usuario_actual.rol != RolUsuario.SUPERVISOR:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Acceso denegado: El perfil de Gerencia es de solo consulta.",
+        )
+
+
+def verificar_permiso_deposito_o_mando(usuario_actual: Usuario) -> None:
+    """TM-04 / TM-05: Solo Depósito, Encargado o Supervisor pueden recepcionar compras."""
+    verificar_escritura_operativa(usuario_actual)
+    area_val = usuario_actual.area.value if hasattr(usuario_actual.area, "value") else (usuario_actual.area or "")
+    if area_val != "deposito" and usuario_actual.rol not in (RolUsuario.ENCARGADO, RolUsuario.SUPERVISOR):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Acceso denegado: Solo personal de Depósito, Encargado o Supervisor puede recepcionar compras.",
+        )
+
+
+def buscar_maquina_por_identificador(
+    session: Session,
+    maquina_codigo: str | None = None,
+    referencia_texto: str | None = None,
+) -> Maquina | None:
+    """TM-06: Prioriza el identificador estable (código PK) y usa texto como respaldo."""
+    if maquina_codigo:
+        maq = session.get(Maquina, maquina_codigo.strip().upper())
+        if maq:
+            return maq
+    texto = (referencia_texto or "").strip()
     if not texto:
         return None
+    # Si viene con formato "CAL-001 - Caldera", extraer el código antes del guion
+    posible_codigo = texto.split(" - ")[0].strip().upper()
+    maq_exacta = session.get(Maquina, posible_codigo)
+    if maq_exacta:
+        return maq_exacta
     return session.exec(
         select(Maquina).where(
             or_(
@@ -202,6 +286,18 @@ def buscar_maquina_por_referencia(session: Session, referencia: str) -> Maquina 
             )
         )
     ).first()
+
+
+def _registrar_evento_incidencia(incidencia: Incidencia, evento: str) -> None:
+    try:
+        eventos = json.loads(incidencia.eventos_json or "[]")
+    except Exception:
+        eventos = []
+    eventos.append({
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "detalle": evento,
+    })
+    incidencia.eventos_json = json.dumps(eventos, ensure_ascii=False)
 
 
 # ==========================================
@@ -213,7 +309,7 @@ def health_check():
     return {"status": "ok", "servicio": "auth-backend"}
 
 @app.post("/login")
-@limiter.limit("5/minute") # OWASP: Protección contra fuerza bruta (máx 5 intentos/min por IP)
+@limiter.limit("5/minute")
 def login(request: Request, datos: dict, session: Session = Depends(get_session)):
     username = datos.get("username")
     password = datos.get("password")
@@ -228,11 +324,16 @@ def login(request: Request, datos: dict, session: Session = Depends(get_session)
     if not user:
         raise HTTPException(status_code=401, detail="Credenciales inválidas")
 
-    # 3. Verificar bloqueo por errores repetidos
+    # 3. Verificar bloqueo o suspensión
     if user.bloqueado:
+        if user.intentos_fallidos >= 5:
+            raise HTTPException(
+                status_code=403,
+                detail="Usuario bloqueado por múltiples intentos fallidos. Podés desbloquearlo con un código 2FA a tu correo o contactar al supervisor."
+            )
         raise HTTPException(
             status_code=403,
-            detail="Usuario bloqueado por múltiples intentos fallidos. Contacte al supervisor."
+            detail="Usuario suspendido por un supervisor. Contacte a administración."
         )
 
     # 4. Verificar contraseña hasheada con bcrypt (jamás texto plano)
@@ -276,10 +377,22 @@ def solicitar_recuperacion(request: Request, datos: dict, session: Session = Dep
     username = (datos.get("username") or "").strip()
     user = session.exec(select(Usuario).where(Usuario.username == username)).first()
 
-    # La misma respuesta evita revelar qué nombres de usuario existen.
-    respuesta = {"mensaje": "Si el usuario tiene un correo registrado, enviamos un código de recuperación."}
-    if not user or not user.email:
-        return respuesta
+    if not user:
+        return {"mensaje": "Si el usuario tiene un correo registrado, enviamos un código 2FA."}
+
+    # Si fue suspendido manualmente por un supervisor (bloqueado=True con intentos < 5),
+    # no permitimos autodesbloqueo por correo.
+    if user.bloqueado and user.intentos_fallidos < 5:
+        raise HTTPException(
+            status_code=403,
+            detail="Tu cuenta fue suspendida por un supervisor. Contactá a administración para reactivarla."
+        )
+
+    if not user.email:
+        raise HTTPException(
+            status_code=400,
+            detail="Este usuario no tiene un correo registrado. La cuenta permanece bloqueada; contactá al supervisor."
+        )
 
     codigo = f"{secrets.randbelow(1_000_000):06d}"
     registro = CodigoRecuperacion(
@@ -289,8 +402,16 @@ def solicitar_recuperacion(request: Request, datos: dict, session: Session = Dep
     )
     session.add(registro)
     session.commit()
-    enviar_codigo_recuperacion(user.email, codigo)
-    return respuesta
+
+    try:
+        enviar_codigo_recuperacion(user.email, codigo)
+    except HTTPException:
+        raise HTTPException(
+            status_code=502,
+            detail="No se pudo enviar el correo con el código 2FA. La cuenta permanece bloqueada; contactá al supervisor."
+        )
+
+    return {"mensaje": f"Enviamos un código 2FA de 6 dígitos al correo registrado de '{user.username}'."}
 
 
 @app.post("/auth/recuperacion/verificar")
@@ -316,6 +437,12 @@ def confirmar_recuperacion(request: Request, datos: dict, session: Session = Dep
     user = session.exec(select(Usuario).where(Usuario.username == username)).first()
     if not user:
         raise HTTPException(status_code=400, detail="El código no es válido o venció.")
+    if user.bloqueado and user.intentos_fallidos < 5:
+        raise HTTPException(
+            status_code=403,
+            detail="Tu cuenta fue suspendida por un supervisor. Contactá a administración para reactivarla."
+        )
+
     user.hashed_password = pwd_context.hash(nueva_password)
     user.bloqueado = False
     user.intentos_fallidos = 0
@@ -499,6 +626,11 @@ def editar_usuario(
         user_db.email = nuevo_email.strip().lower() or None
 
     if nuevo_bloqueado is not None:
+        if bool(nuevo_bloqueado) and usuario_actual.username.lower() == user_db.username.lower():
+            raise HTTPException(
+                status_code=400,
+                detail="No podés suspender tu propia cuenta de supervisor activa."
+            )
         user_db.bloqueado = bool(nuevo_bloqueado)
         if not user_db.bloqueado:
             user_db.intentos_fallidos = 0
@@ -552,6 +684,7 @@ def crear_maquina(
     usuario_actual: Usuario = Depends(obtener_usuario_actual),
     session: Session = Depends(get_session),
 ):
+    verificar_escritura_operativa(usuario_actual)
     codigo_norm = datos.codigo.strip().upper()
     if session.get(Maquina, codigo_norm):
         raise HTTPException(
@@ -564,6 +697,10 @@ def crear_maquina(
         nombre=datos.nombre.strip(),
         sector=datos.sector.strip(),
         descripcion=(datos.descripcion or "").strip() or None,
+        tipo=(datos.tipo or "").strip() or None,
+        marca_modelo=(datos.marca_modelo or "").strip() or None,
+        numero_serie=(datos.numero_serie or "").strip() or None,
+        criticidad=(datos.criticidad or "Media").strip() or "Media",
         estado=datos.estado,
     )
     session.add(nueva)
@@ -579,6 +716,7 @@ def actualizar_maquina(
     usuario_actual: Usuario = Depends(obtener_usuario_actual),
     session: Session = Depends(get_session),
 ):
+    verificar_escritura_operativa(usuario_actual)
     maquina = session.get(Maquina, codigo.strip().upper())
     if not maquina:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Máquina no encontrada.")
@@ -589,6 +727,14 @@ def actualizar_maquina(
         maquina.sector = datos.sector.strip()
     if datos.descripcion is not None:
         maquina.descripcion = datos.descripcion.strip() or None
+    if datos.tipo is not None:
+        maquina.tipo = datos.tipo.strip() or None
+    if datos.marca_modelo is not None:
+        maquina.marca_modelo = datos.marca_modelo.strip() or None
+    if datos.numero_serie is not None:
+        maquina.numero_serie = datos.numero_serie.strip() or None
+    if datos.criticidad is not None:
+        maquina.criticidad = datos.criticidad.strip() or "Media"
     if datos.estado is not None:
         maquina.estado = datos.estado
     elif datos.activa is not None:
@@ -601,7 +747,7 @@ def actualizar_maquina(
 
 
 # ==========================================
-# 7. INVENTARIO DE REPUESTOS Y CONSUMOS (OPENAPI)
+# 7. INVENTARIO, RESERVAS (RN-10) Y CONSUMO TRANSACCIONAL (TM-01/02/03)
 # ==========================================
 
 @app.get("/repuestos", response_model=List[Repuesto])
@@ -622,7 +768,7 @@ def obtener_repuesto(
     usuario_actual: Usuario = Depends(obtener_usuario_actual),
     session: Session = Depends(get_session),
 ):
-    repuesto = session.get(Repuesto, codigo)
+    repuesto = session.get(Repuesto, codigo.strip().upper())
     if not repuesto:
         return JSONResponse(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -637,6 +783,7 @@ def crear_repuesto(
     usuario_actual: Usuario = Depends(obtener_usuario_actual),
     session: Session = Depends(get_session),
 ):
+    verificar_escritura_operativa(usuario_actual)
     codigo_norm = datos.codigo.strip().upper()
     if session.get(Repuesto, codigo_norm):
         raise HTTPException(
@@ -648,7 +795,11 @@ def crear_repuesto(
         codigo=codigo_norm,
         nombre=datos.nombre.strip(),
         stock_disponible=datos.stock_disponible,
+        stock_minimo=datos.stock_minimo,
+        stock_reservado=datos.stock_reservado,
         ubicacion=datos.ubicacion.strip(),
+        codigo_fabricante=(datos.codigo_fabricante or "").strip() or None,
+        proveedor_habitual=(datos.proveedor_habitual or "").strip() or None,
     )
     session.add(nuevo)
     session.commit()
@@ -667,7 +818,8 @@ def actualizar_repuesto(
     usuario_actual: Usuario = Depends(obtener_usuario_actual),
     session: Session = Depends(get_session),
 ):
-    repuesto = session.get(Repuesto, codigo)
+    verificar_escritura_operativa(usuario_actual)
+    repuesto = session.get(Repuesto, codigo.strip().upper())
     if not repuesto:
         return JSONResponse(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -680,11 +832,197 @@ def actualizar_repuesto(
         repuesto.ubicacion = datos.ubicacion.strip()
     if datos.stock_disponible is not None:
         repuesto.stock_disponible = datos.stock_disponible
+    if datos.stock_minimo is not None:
+        repuesto.stock_minimo = datos.stock_minimo
+    if datos.stock_reservado is not None:
+        repuesto.stock_reservado = datos.stock_reservado
+    if datos.codigo_fabricante is not None:
+        repuesto.codigo_fabricante = datos.codigo_fabricante.strip() or None
+    if datos.proveedor_habitual is not None:
+        repuesto.proveedor_habitual = datos.proveedor_habitual.strip() or None
 
     session.add(repuesto)
     session.commit()
     session.refresh(repuesto)
     return repuesto
+
+
+@app.post("/repuestos/{codigo}/reservar", response_model=Repuesto)
+def reservar_repuesto(
+    codigo: str,
+    datos: ReservaRequest,
+    usuario_actual: Usuario = Depends(obtener_usuario_actual),
+    session: Session = Depends(get_session),
+):
+    """TM-03 (RN-10): Reserva atómica protegida contra concurrencia."""
+    verificar_escritura_operativa(usuario_actual)
+    cod_norm = codigo.strip().upper()
+    repuesto = session.exec(
+        select(Repuesto).where(Repuesto.codigo == cod_norm).with_for_update()
+    ).first()
+    if not repuesto:
+        raise HTTPException(status_code=404, detail=f"Repuesto '{cod_norm}' no encontrado.")
+
+    disponible_libre = repuesto.stock_disponible - repuesto.stock_reservado
+    if disponible_libre < datos.cantidad:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Stock libre insuficiente para reservar '{cod_norm}'. Libre: {disponible_libre}, solicitado: {datos.cantidad}.",
+        )
+
+    repuesto.stock_reservado += datos.cantidad
+    session.add(repuesto)
+    session.commit()
+    session.refresh(repuesto)
+    return repuesto
+
+
+@app.post("/repuestos/{codigo}/liberar", response_model=Repuesto)
+def liberar_reserva_repuesto(
+    codigo: str,
+    datos: ReservaRequest,
+    usuario_actual: Usuario = Depends(obtener_usuario_actual),
+    session: Session = Depends(get_session),
+):
+    """TM-03 (RN-10): Libera unidades reservadas de forma atómica."""
+    verificar_escritura_operativa(usuario_actual)
+    cod_norm = codigo.strip().upper()
+    repuesto = session.exec(
+        select(Repuesto).where(Repuesto.codigo == cod_norm).with_for_update()
+    ).first()
+    if not repuesto:
+        raise HTTPException(status_code=404, detail=f"Repuesto '{cod_norm}' no encontrado.")
+
+    if repuesto.stock_reservado < datos.cantidad:
+        raise HTTPException(
+            status_code=409,
+            detail=f"No se pueden liberar {datos.cantidad} u. (reservadas actualmente: {repuesto.stock_reservado}).",
+        )
+
+    repuesto.stock_reservado -= datos.cantidad
+    session.add(repuesto)
+    session.commit()
+    session.refresh(repuesto)
+    return repuesto
+
+
+@app.post("/operaciones/consumo", status_code=status.HTTP_201_CREATED)
+def registrar_consumo_unificado(
+    datos: ConsumoUnificadoRequest,
+    usuario_actual: Usuario = Depends(obtener_usuario_actual),
+    session: Session = Depends(get_session),
+):
+    """
+    TM-01 & TM-02: Operación única y atómica con bloqueo de fila (with_for_update).
+    Descuenta stock, graba MovimientoStock (retiro o consumo_incidencia) y vincula al ticket.
+    Si cualquier paso falla, PostgreSQL revierte toda la transacción.
+    """
+    verificar_escritura_operativa(usuario_actual)
+    cod_norm = datos.codigo_repuesto.strip().upper()
+
+    # Bloqueo pesimista a nivel fila para evitar consumos concurrentes que excedan el saldo
+    repuesto = session.exec(
+        select(Repuesto).where(Repuesto.codigo == cod_norm).with_for_update()
+    ).first()
+    if not repuesto:
+        raise HTTPException(status_code=404, detail=f"Repuesto '{cod_norm}' no encontrado.")
+
+    disponible_efectivo = (
+        repuesto.stock_disponible
+        if datos.usar_reserva
+        else (repuesto.stock_disponible - repuesto.stock_reservado)
+    )
+    if disponible_efectivo < datos.cantidad:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Stock insuficiente para '{cod_norm}'. Disponible: {disponible_efectivo}, solicitado: {datos.cantidad}.",
+        )
+
+    ahora = datetime.now(timezone.utc)
+    fecha_str = (datos.fecha or "").strip() or ahora.strftime("%d/%m/%Y")
+    hora_str = (datos.hora or "").strip() or ahora.strftime("%H:%M:%S")
+    area_val = usuario_actual.area.value if hasattr(usuario_actual.area, "value") else (usuario_actual.area or "mantenimiento")
+    nombre_operario = f"{usuario_actual.nombre or usuario_actual.username} ({usuario_actual.username.upper()})"
+
+    # 1. Descontar stock físico (y reserva si correspondía)
+    repuesto.stock_disponible -= datos.cantidad
+    if datos.usar_reserva:
+        repuesto.stock_reservado = max(0, repuesto.stock_reservado - datos.cantidad)
+    session.add(repuesto)
+
+    # 2. Vincular incidencia si se informó incidencia_id
+    maquina_ref = (datos.maquina_codigo or "").strip().upper() or "N/A"
+    tipo_mov = "retiro"
+    if datos.incidencia_id is not None:
+        incidencia = session.exec(
+            select(Incidencia).where(Incidencia.id == datos.incidencia_id).with_for_update()
+        ).first()
+        if not incidencia:
+            raise HTTPException(status_code=404, detail=f"Incidencia #{datos.incidencia_id} no encontrada.")
+
+        tipo_mov = "consumo_incidencia"
+        maquina_ref = incidencia.maquina_codigo or incidencia.maquina
+
+        try:
+            lista_usados = json.loads(incidencia.repuestos_utilizados_json or "[]")
+        except Exception:
+            lista_usados = []
+
+        existente_item = next((i for i in lista_usados if i.get("codigo") == cod_norm), None)
+        if existente_item:
+            existente_item["cantidad"] = existente_item.get("cantidad", 0) + datos.cantidad
+        else:
+            lista_usados.append({"codigo": cod_norm, "cantidad": datos.cantidad})
+        incidencia.repuestos_utilizados_json = json.dumps(lista_usados, ensure_ascii=False)
+        _registrar_evento_incidencia(incidencia, f"Consumo de {datos.cantidad} u. de {cod_norm} por {nombre_operario}")
+        session.add(incidencia)
+
+        # Registro formal en ConsumoRepuesto
+        reparacion = session.get(Reparacion, incidencia.id)
+        if not reparacion:
+            reparacion = Reparacion(
+                id=incidencia.id,
+                equipo=maquina_ref,
+                descripcion=incidencia.descripcion,
+                estado="ACTIVA",
+            )
+            session.add(reparacion)
+            session.flush()
+        session.add(
+            ConsumoRepuesto(
+                reparacion_id=incidencia.id,
+                codigo_repuesto=cod_norm,
+                cantidad_consumida=datos.cantidad,
+                stock_remanente=repuesto.stock_disponible,
+            )
+        )
+
+    # 3. Registrar MovimientoStock inmutable en la misma transacción
+    motivo_final = (datos.motivo_uso or "").strip() or (
+        f"Consumo en ticket #{datos.incidencia_id}" if datos.incidencia_id else "Retiro directo de pañol"
+    )
+    movimiento = MovimientoStock(
+        fecha=fecha_str,
+        hora=hora_str,
+        codigo=cod_norm,
+        cantidad=datos.cantidad,
+        tipo_movimiento=tipo_mov,
+        operario=nombre_operario,
+        turno=datos.turno,
+        motivoUso=motivo_final,
+        maquinaVinculada=maquina_ref,
+        area=area_val,
+    )
+    session.add(movimiento)
+
+    session.commit()
+    session.refresh(repuesto)
+    session.refresh(movimiento)
+
+    return {
+        "repuesto": repuesto,
+        "movimiento": movimiento,
+    }
 
 
 @app.post(
@@ -702,6 +1040,8 @@ def registrar_consumo_repuesto(
     usuario_actual: Usuario = Depends(obtener_usuario_actual),
     session: Session = Depends(get_session),
 ):
+    """Mantiene compatibilidad con pruebas OpenAPI protegidas con bloqueo de fila (TM-02)."""
+    verificar_escritura_operativa(usuario_actual)
     reparacion = session.get(Reparacion, reparacion_id)
     if not reparacion:
         reparacion = Reparacion(
@@ -713,18 +1053,22 @@ def registrar_consumo_repuesto(
         session.add(reparacion)
         session.flush()
 
-    repuesto = session.get(Repuesto, datos.codigo_repuesto)
+    cod_norm = datos.codigo_repuesto.strip().upper()
+    repuesto = session.exec(
+        select(Repuesto).where(Repuesto.codigo == cod_norm).with_for_update()
+    ).first()
     if not repuesto:
         return JSONResponse(
             status_code=status.HTTP_404_NOT_FOUND,
-            content={"error": f"Repuesto '{datos.codigo_repuesto}' no encontrado."},
+            content={"error": f"Repuesto '{cod_norm}' no encontrado."},
         )
 
-    if repuesto.stock_disponible < datos.cantidad:
+    disponible_libre = repuesto.stock_disponible - repuesto.stock_reservado
+    if disponible_libre < datos.cantidad:
         return JSONResponse(
             status_code=status.HTTP_409_CONFLICT,
             content={
-                "error": f"Stock insuficiente para '{repuesto.codigo}'. Disponible: {repuesto.stock_disponible}, solicitado: {datos.cantidad}."
+                "error": f"Stock insuficiente para '{repuesto.codigo}'. Disponible: {disponible_libre}, solicitado: {datos.cantidad}."
             },
         )
 
@@ -752,7 +1096,7 @@ def registrar_consumo_repuesto(
 
 
 # ==========================================
-# 8. CRUD DE INCIDENCIAS (FALLAS DE PLANTA)
+# 8. CRUD DE INCIDENCIAS (TM-06 / TM-07)
 # ==========================================
 
 @app.get("/incidencias", response_model=List[Incidencia])
@@ -769,19 +1113,25 @@ def crear_incidencia(
     usuario_actual: Usuario = Depends(obtener_usuario_actual),
     session: Session = Depends(get_session),
 ):
+    verificar_escritura_operativa(usuario_actual)
+    maq = buscar_maquina_por_identificador(session, datos.maquina_codigo, datos.maquina)
+    codigo_estable = maq.codigo if maq else (datos.maquina_codigo or "").strip().upper() or None
+
     nueva = Incidencia(
         timestamp_creacion=datos.timestamp_creacion,
         fecha=datos.fecha,
         hora=datos.hora,
         maquina=datos.maquina.strip(),
+        maquina_codigo=codigo_estable,
         descripcion=datos.descripcion.strip(),
         operario=datos.operario.strip(),
+        fotos_json=datos.fotos_json or "[]",
         estado=EstadoIncidencia.PENDIENTE,
     )
+    _registrar_evento_incidencia(nueva, f"Falla reportada por {nueva.operario}")
     session.add(nueva)
 
-    # Pasar la máquina asociada a EN_REPARACION con búsqueda puntual en SQL
-    maq = buscar_maquina_por_referencia(session, datos.maquina)
+    # Pasar la máquina asociada a EN_REPARACION
     if maq:
         maq.estado = EstadoMaquina.EN_REPARACION
         session.add(maq)
@@ -798,14 +1148,18 @@ def actualizar_incidencia(
     usuario_actual: Usuario = Depends(obtener_usuario_actual),
     session: Session = Depends(get_session),
 ):
+    verificar_escritura_operativa(usuario_actual)
     incidencia = session.get(Incidencia, incidencia_id)
     if not incidencia:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Incidencia no encontrada.")
 
     if datos.estado is not None:
         incidencia.estado = datos.estado
+        _registrar_evento_incidencia(incidencia, f"Cambio de estado a '{datos.estado.value}' por {usuario_actual.username}")
     if datos.repuestos_utilizados_json is not None:
         incidencia.repuestos_utilizados_json = datos.repuestos_utilizados_json
+    if datos.fotos_json is not None:
+        incidencia.fotos_json = datos.fotos_json
     if datos.fecha_resolucion is not None:
         incidencia.fecha_resolucion = datos.fecha_resolucion
     if datos.hora_resolucion is not None:
@@ -820,7 +1174,7 @@ def actualizar_incidencia(
             session.add(
                 Reparacion(
                     id=incidencia.id,
-                    equipo=incidencia.maquina,
+                    equipo=incidencia.maquina_codigo or incidencia.maquina,
                     descripcion=incidencia.descripcion,
                     estado="ACTIVA",
                 )
@@ -833,7 +1187,7 @@ def actualizar_incidencia(
             reparacion.estado = "FINALIZADA"
             session.add(reparacion)
 
-        maq = buscar_maquina_por_referencia(session, incidencia.maquina)
+        maq = buscar_maquina_por_identificador(session, incidencia.maquina_codigo, incidencia.maquina)
         if maq:
             maq.estado = EstadoMaquina.ACTIVA
             session.add(maq)
@@ -845,7 +1199,7 @@ def actualizar_incidencia(
             reparacion.estado = "SIN_SOLUCION"
             session.add(reparacion)
 
-        maq = buscar_maquina_por_referencia(session, incidencia.maquina)
+        maq = buscar_maquina_por_identificador(session, incidencia.maquina_codigo, incidencia.maquina)
         if maq:
             maq.estado = EstadoMaquina.FUERA_DE_SERVICIO
             session.add(maq)
@@ -876,11 +1230,13 @@ def registrar_movimiento(
     usuario_actual: Usuario = Depends(obtener_usuario_actual),
     session: Session = Depends(get_session),
 ):
+    verificar_escritura_operativa(usuario_actual)
     nuevo = MovimientoStock(
         fecha=datos.fecha,
         hora=datos.hora,
         codigo=datos.codigo.strip().upper(),
         cantidad=datos.cantidad,
+        tipo_movimiento=datos.tipo_movimiento,
         operario=datos.operario.strip(),
         turno=datos.turno.strip(),
         motivoUso=datos.motivoUso.strip(),
@@ -893,7 +1249,7 @@ def registrar_movimiento(
     return nuevo
 
 # ==========================================
-# 10. ÓRDENES DE COMPRA (PERSISTENCIA EN POSTGRESQL)
+# 10. ÓRDENES DE COMPRA Y RECEPCIÓN TRANSACCIONAL (TM-04)
 # ==========================================
 
 @app.get("/ordenes-compra", response_model=List[OrdenCompra])
@@ -910,6 +1266,7 @@ def crear_orden_compra(
     usuario_actual: Usuario = Depends(obtener_usuario_actual),
     session: Session = Depends(get_session),
 ):
+    verificar_escritura_operativa(usuario_actual)
     existente = session.get(OrdenCompra, datos.id)
     if existente:
         return existente
@@ -941,7 +1298,10 @@ def actualizar_orden_compra(
     usuario_actual: Usuario = Depends(obtener_usuario_actual),
     session: Session = Depends(get_session),
 ):
-    oc = session.get(OrdenCompra, oc_id)
+    verificar_permiso_deposito_o_mando(usuario_actual)
+    oc = session.exec(
+        select(OrdenCompra).where(OrdenCompra.id == oc_id).with_for_update()
+    ).first()
     if not oc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Orden de compra no encontrada.")
 
@@ -957,6 +1317,119 @@ def actualizar_orden_compra(
         oc.recibidoPor = datos.recibidoPor
     if datos.observacion is not None:
         oc.observacion = datos.observacion
+
+    session.add(oc)
+    session.commit()
+    session.refresh(oc)
+    return oc
+
+
+@app.post("/ordenes-compra/{oc_id}/recepcionar", response_model=OrdenCompra)
+def recepcionar_orden_compra_atomica(
+    oc_id: str,
+    datos: RecepcionOCRequest,
+    usuario_actual: Usuario = Depends(obtener_usuario_actual),
+    session: Session = Depends(get_session),
+):
+    """
+    TM-04: Recepción transaccional atómica.
+    Bloquea la OC con with_for_update(), valida remanentes, suma stock (o da de alta),
+    graba MovimientoStock (tipo 'ingreso') y actualiza la OC en una única transacción.
+    """
+    verificar_permiso_deposito_o_mando(usuario_actual)
+
+    oc = session.exec(
+        select(OrdenCompra).where(OrdenCompra.id == oc_id).with_for_update()
+    ).first()
+    if not oc:
+        raise HTTPException(status_code=404, detail="Orden de compra no encontrada.")
+    if oc.estado in ("completada", "anulada"):
+        raise HTTPException(status_code=409, detail=f"La orden {oc.numeroOC} ya está en estado '{oc.estado}'.")
+
+    try:
+        items_oc = json.loads(oc.items_json or "[]")
+    except Exception:
+        items_oc = []
+
+    mapa_ingresos = {
+        i.codigoRepuesto.strip().upper(): i
+        for i in datos.items
+        if i.cantidadIngresada > 0
+    }
+    if not mapa_ingresos:
+        raise HTTPException(status_code=400, detail="Debe ingresar al menos una unidad para recepcionar.")
+
+    ahora = datetime.now(timezone.utc)
+    fecha_str = (datos.fecha or "").strip() or ahora.strftime("%d/%m/%Y")
+    hora_str = (datos.hora or "").strip() or ahora.strftime("%H:%M:%S")
+    nombre_receptor = f"{usuario_actual.nombre or usuario_actual.username} ({usuario_actual.rol.value})"
+
+    todas_completas = True
+    for item in items_oc:
+        cod = item["codigoRepuesto"].strip().upper()
+        pedida = int(item.get("cantidadPedida", 0))
+        ya_recibida = int(item.get("cantidadYaRecibida", 0))
+        remanente = pedida - ya_recibida
+
+        ingreso_req = mapa_ingresos.get(cod)
+        if ingreso_req:
+            cant_in = ingreso_req.cantidadIngresada
+            if cant_in > remanente:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"La cantidad recibida de '{cod}' ({cant_in}) supera el remanente pendiente ({remanente}).",
+                )
+            ya_recibida += cant_in
+            item["cantidadYaRecibida"] = ya_recibida
+
+            # Bloqueo del repuesto o alta atómica si es código nuevo
+            repuesto = session.exec(
+                select(Repuesto).where(Repuesto.codigo == cod).with_for_update()
+            ).first()
+            if repuesto:
+                repuesto.stock_disponible += cant_in
+                if not repuesto.proveedor_habitual and oc.proveedor:
+                    repuesto.proveedor_habitual = oc.proveedor
+                session.add(repuesto)
+            else:
+                nuevo_rep = Repuesto(
+                    codigo=cod,
+                    nombre=(ingreso_req.nombreNuevo or item.get("nombreRepuesto") or f"Repuesto {cod}").strip(),
+                    stock_disponible=cant_in,
+                    stock_minimo=5,
+                    stock_reservado=0,
+                    ubicacion=(ingreso_req.ubicacionNueva or "Depósito Central").strip(),
+                    codigo_fabricante=item.get("codigoFabricante"),
+                    proveedor_habitual=oc.proveedor,
+                )
+                session.add(nuevo_rep)
+
+            # Movimiento de ingreso auditado
+            session.add(
+                MovimientoStock(
+                    fecha=fecha_str,
+                    hora=hora_str,
+                    codigo=cod,
+                    cantidad=cant_in,
+                    tipo_movimiento="ingreso",
+                    operario=nombre_receptor,
+                    turno=datos.turno,
+                    motivoUso=f"Ingreso a depósito por {oc.numeroOC}",
+                    maquinaVinculada="N/A",
+                    area="deposito",
+                )
+            )
+
+        if ya_recibida < pedida:
+            todas_completas = False
+
+    oc.items_json = json.dumps(items_oc, ensure_ascii=False)
+    oc.estado = "completada" if todas_completas else "parcial"
+    oc.fechaRecepcion = fecha_str
+    oc.horaRecepcion = hora_str
+    oc.recibidoPor = nombre_receptor
+    if datos.observacion and datos.observacion.strip():
+        oc.observacion = datos.observacion.strip()
 
     session.add(oc)
     session.commit()
