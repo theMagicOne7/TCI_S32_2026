@@ -49,6 +49,18 @@ from models import (
     RecepcionOCRequest,
 )
 
+from rules import (
+    calcular_estado_intento_fallido,
+    calcular_stock_remanente,
+    es_supervisor,
+    estado_maquina_segun_incidencia,
+    hay_stock_suficiente,
+    normalizar_codigo,
+    puede_eliminarse_a_si_mismo,
+    resolver_area_usuario,
+    validar_password_recuperacion,
+)
+
 # ==========================================
 # 1. CONFIGURACIÓN DE BASE DE DATOS Y SEGURIDAD (TM-05)
 # ==========================================
@@ -232,7 +244,7 @@ def obtener_usuario_actual(
     return user
 
 def verificar_supervisor(usuario_actual: Usuario) -> None:
-    if usuario_actual.rol != RolUsuario.SUPERVISOR:
+    if not es_supervisor(usuario_actual.rol):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Acceso denegado: Se requiere rol de Supervisor para esta acción.",
@@ -338,9 +350,7 @@ def login(request: Request, datos: dict, session: Session = Depends(get_session)
 
     # 4. Verificar contraseña hasheada con bcrypt (jamás texto plano)
     if not pwd_context.verify(password, user.hashed_password):
-        user.intentos_fallidos += 1
-        if user.intentos_fallidos >= 5:
-            user.bloqueado = True
+        user.intentos_fallidos, user.bloqueado = calcular_estado_intento_fallido(user.intentos_fallidos)
         session.commit()
         raise HTTPException(status_code=401, detail="Credenciales inválidas")
 
@@ -420,7 +430,7 @@ def confirmar_recuperacion(request: Request, datos: dict, session: Session = Dep
     username = (datos.get("username") or "").strip()
     codigo = (datos.get("codigo") or "").strip()
     nueva_password = datos.get("nueva_password") or ""
-    if len(nueva_password) < 6:
+    if validar_password_recuperacion(nueva_password):
         raise HTTPException(status_code=400, detail="La nueva contraseña debe tener al menos 6 caracteres.")
 
     registro = session.exec(
@@ -480,14 +490,11 @@ def crear_nuevo_usuario(
         raise HTTPException(status_code=400, detail=f"Rol inválido. Opciones: {roles_validos}")
 
     # Validar área (por defecto 'direccion' si es Supervisor, o 'produccion' si no se indica)
-    if not nueva_area:
-        area_enum = AreaUsuario.DIRECCION if rol_enum == RolUsuario.SUPERVISOR else AreaUsuario.PRODUCCION
-    else:
-        try:
-            area_enum = AreaUsuario(nueva_area.strip().lower())
-        except ValueError:
-            areas_validas = [a.value for a in AreaUsuario]
-            raise HTTPException(status_code=400, detail=f"Área inválida. Opciones: {areas_validas}")
+    try:
+        area_enum = resolver_area_usuario(rol_enum, nueva_area)
+    except ValueError:
+        areas_validas = [a.value for a in AreaUsuario]
+        raise HTTPException(status_code=400, detail=f"Área inválida. Opciones: {areas_validas}")
 
     # Verificar que no exista un usuario duplicado
     existente = session.exec(
@@ -535,7 +542,7 @@ def eliminar_usuario(
     verificar_supervisor(usuario_actual)
 
     # Evitar que el usuario se elimine a sí mismo por accidente
-    if usuario_actual.username.lower() == username_a_eliminar.lower():
+    if not puede_eliminarse_a_si_mismo(usuario_actual.username, username_a_eliminar):
         raise HTTPException(
             status_code=400,
             detail="No puedes eliminar tu propia cuenta de usuario activa."
@@ -685,7 +692,7 @@ def crear_maquina(
     session: Session = Depends(get_session),
 ):
     verificar_escritura_operativa(usuario_actual)
-    codigo_norm = datos.codigo.strip().upper()
+    codigo_norm = normalizar_codigo(datos.codigo)
     if session.get(Maquina, codigo_norm):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -717,7 +724,7 @@ def actualizar_maquina(
     session: Session = Depends(get_session),
 ):
     verificar_escritura_operativa(usuario_actual)
-    maquina = session.get(Maquina, codigo.strip().upper())
+    maquina = session.get(Maquina, normalizar_codigo(codigo))
     if not maquina:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Máquina no encontrada.")
 
@@ -784,7 +791,7 @@ def crear_repuesto(
     session: Session = Depends(get_session),
 ):
     verificar_escritura_operativa(usuario_actual)
-    codigo_norm = datos.codigo.strip().upper()
+    codigo_norm = normalizar_codigo(datos.codigo)
     if session.get(Repuesto, codigo_norm):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -1234,7 +1241,7 @@ def registrar_movimiento(
     nuevo = MovimientoStock(
         fecha=datos.fecha,
         hora=datos.hora,
-        codigo=datos.codigo.strip().upper(),
+        codigo=normalizar_codigo(datos.codigo),
         cantidad=datos.cantidad,
         tipo_movimiento=datos.tipo_movimiento,
         operario=datos.operario.strip(),

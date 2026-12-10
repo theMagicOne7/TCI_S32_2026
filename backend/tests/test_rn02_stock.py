@@ -55,3 +55,48 @@ def test_rn02_rechaza_consumo_mayor_al_stock():
     finally:
         main.app.dependency_overrides.clear()
         main.engine = motor_original
+
+def test_rn02_permite_consumo_exacto_dejando_stock_cero():
+    """RN-02 (caso borde): consumir todo el stock disponible deja saldo 0."""
+    motor_pruebas = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    motor_original = main.engine
+    main.engine = motor_pruebas
+    SQLModel.metadata.create_all(motor_pruebas)
+    main.app.dependency_overrides[main.obtener_usuario_actual] = lambda: Usuario(
+        username="supervisor-prueba",
+        hashed_password="no-se-usa-en-esta-prueba",
+        rol=RolUsuario.SUPERVISOR,
+    )
+
+    try:
+        with TestClient(main.app) as client:
+            with Session(motor_pruebas) as session:
+                session.add(
+                    Repuesto(
+                        codigo="RN02-002",
+                        nombre="Filtro de borde",
+                        stock_disponible=4,
+                        ubicacion="Banco de pruebas",
+                    )
+                )
+                session.add(Reparacion(equipo="EQ-PRUEBA", descripcion="Prueba borde RN-02"))
+                session.commit()
+
+            respuesta = client.post(
+                "/reparaciones/1/consumos",
+                json={"codigo_repuesto": "RN02-002", "cantidad": 4},
+            )
+
+            assert respuesta.status_code == 201
+            assert respuesta.json()["stock_remanente"] == 0
+
+            with Session(motor_pruebas) as session:
+                repuesto = session.get(Repuesto, "RN02-002")
+                assert repuesto.stock_disponible == 0
+    finally:
+        main.app.dependency_overrides.clear()
+        main.engine = motor_original
